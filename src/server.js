@@ -3,6 +3,7 @@ import { copyFile, mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import Fastify from 'fastify';
@@ -14,7 +15,7 @@ const bundledModels = ['eng', 'spa'];
 const querySchema = {
   type: 'object',
   properties: {
-    ocr: { type: 'string', enum: ['auto', 'force', 'off'], default: 'auto' },
+    ocr: { type: 'string', enum: ['auto', 'hybrid', 'force', 'off'], default: 'auto' },
     lang: { type: 'string', enum: ['eng', 'spa', 'eng+spa'], default: 'eng+spa' },
     min_confidence: { type: 'integer', minimum: 0, maximum: 100, default: 75 },
     page: { type: 'integer', minimum: 1 },
@@ -28,9 +29,10 @@ const extractionErrors = {
   page_out_of_range: [422, 'The requested page is outside this PDF.'],
   extraction_failed: [422, 'Could not extract text from this PDF.'],
   extraction_timeout: [504, 'Extraction exceeded its time limit.'],
+  extraction_cancelled: [499, 'The client closed the extraction request.'],
 };
 
-async function runExtraction(data, options, modelsPath) {
+async function runExtraction(data, options, modelsPath, signal, onProgress) {
   const worker = new Worker(new URL('./extract-worker.js', import.meta.url), {
     workerData: { data, options, modelsPath },
     execArgv: [],
@@ -41,15 +43,28 @@ async function runExtraction(data, options, modelsPath) {
   worker.stdout.resume();
   worker.stderr.resume();
   let timeout;
+  let abort;
   try {
     return await new Promise((resolve) => {
-      timeout = setTimeout(() => resolve({ error: 'extraction_timeout' }), 90_000);
-      worker.once('message', resolve);
+      function resetTimeout() {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => resolve({ error: 'extraction_timeout' }), 90_000);
+      }
+      abort = () => resolve({ error: 'extraction_cancelled' });
+      if (signal.aborted) return abort();
+      signal.addEventListener('abort', abort, { once: true });
+      resetTimeout();
+      worker.on('message', (message) => {
+        if (!message.progress) return resolve(message);
+        resetTimeout();
+        if (!signal.aborted) onProgress?.(message.progress);
+      });
       worker.once('error', () => resolve({ error: 'extraction_failed' }));
       worker.once('exit', () => resolve({ error: 'extraction_failed' }));
     });
   } finally {
     clearTimeout(timeout);
+    if (abort) signal.removeEventListener('abort', abort);
     await worker.terminate();
   }
 }
@@ -111,16 +126,43 @@ export function buildServer({ apiKey = process.env.OCR_API_KEY ?? '' } = {}) {
     }
 
     processing = true;
-    try {
-      const result = await runExtraction(body, query, modelsPath);
-      if (result.error) {
-        const [status, message] = extractionErrors[result.error];
-        return reply.code(status).send({ error: result.error, message });
+    const controller = new AbortController();
+    const disconnect = () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    reply.raw.once('close', disconnect);
+    async function extract(onProgress) {
+      try {
+        return await runExtraction(body, query, modelsPath, controller.signal, onProgress);
+      } catch {
+        return { error: 'extraction_failed' };
+      } finally {
+        reply.raw.removeListener('close', disconnect);
+        processing = false;
       }
-      return result;
-    } finally {
-      processing = false;
     }
+
+    if (request.headers.accept?.includes('application/x-ndjson')) {
+      const stream = new PassThrough();
+      reply.header('X-Accel-Buffering', 'no').type('application/x-ndjson; charset=utf-8').send(stream);
+      const line = (event) => JSON.stringify(event) + '\n';
+      void extract((progress) => stream.write(line({ type: 'progress', ...progress }))).then((result) => {
+        if (controller.signal.aborted) return stream.destroy();
+        const event = result.error
+          ? { type: 'error', error: result.error, message: extractionErrors[result.error][1] }
+          : { type: 'result', result };
+        stream.end(line(event));
+      });
+      return reply;
+    }
+
+    const result = await extract();
+    if (controller.signal.aborted) return reply;
+    if (result.error) {
+      const [status, message] = extractionErrors[result.error];
+      return reply.code(status).send({ error: result.error, message });
+    }
+    return result;
   });
   return app;
 }

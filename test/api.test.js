@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { buildServer } from '../src/server.js';
+import { readTaggedTables } from '../src/pdf-layout.js';
 
 const sample = await readFile(new URL('../examples/mixed.pdf', import.meta.url));
 
@@ -97,12 +98,65 @@ test('can extract one PDF page and keeps its original number and document size',
   assert.equal((await extract(app, { query: '?page=0' })).statusCode, 400);
 });
 
+test('hybrid mode preserves digital text while OCR reads a large raster region', async (context) => {
+  const app = setup(context);
+  const input = await PDFDocument.load(sample);
+  const mixed = await PDFDocument.create();
+  const page = mixed.addPage([612, 792]);
+  page.drawText('Digital heading', { x: 42, y: 760 });
+  const scan = await mixed.embedPage(input.getPage(1));
+  page.drawPage(scan, { x: 0, y: 0, width: 612, height: 700 });
+  const response = await extract(app, {
+    query: '?ocr=hybrid&lang=spa', body: Buffer.from(await mixed.save()),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const [extracted] = response.json().pages;
+  assert.equal(extracted.text, 'Digital heading');
+  assert.equal(extracted.method, 'text');
+  assert.equal(extracted.image_text.length, 1);
+  assert.match(extracted.image_text[0].text, /42\.00 USD/);
+  assert.deepEqual(extracted.review_reasons, ['image_text_unverified']);
+});
+
+test('streams progress across a 51-page document and returns all pages in order', async (context) => {
+  const app = setup(context);
+  const file = await PDFDocument.create();
+  for (let page = 1; page <= 51; page++) file.addPage().drawText('Synthetic page ' + page);
+  const response = await extract(app, {
+    body: Buffer.from(await file.save()), headers: { accept: 'application/x-ndjson' },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.match(response.headers['content-type'], /application\/x-ndjson/);
+  const events = response.body.trim().split('\n').map((line) => JSON.parse(line));
+  const final = events.pop();
+  assert.deepEqual(events[0], { type: 'progress', page: 1, completed: 0, total: 51 });
+  assert.deepEqual(events.at(-1), { type: 'progress', page: 51, completed: 51, total: 51 });
+  assert.equal(final.type, 'result');
+  assert.equal(final.result.page_count, 51);
+  assert.deepEqual(final.result.pages.map((page) => page.text),
+    Array.from({ length: 51 }, (_, index) => 'Synthetic page ' + (index + 1)));
+});
+
+test('reads tagged table rows and skips rows belonging to other pages', () => {
+  const cell = (role, id) => ({ role, children: [{ type: 'content', id }] });
+  const tree = { role: 'Root', children: [{ role: 'Table', children: [
+    { role: 'THead', children: [{ role: 'TR', children: [cell('TH', 'a'), cell('TH', 'b')] }] },
+    { role: 'TBody', children: [
+      { role: 'TR', children: [cell('TD', 'c'), cell('TD', 'd')] },
+      { role: 'TR', children: [cell('TD', 'missing')] },
+    ] },
+  ] }] };
+  const items = Object.entries({ a: 'Nombre', b: 'Cantidad', c: 'Lápiz', d: '24' })
+    .flatMap(([id, str]) => [{ type: 'beginMarkedContentProps', id }, { str }, { type: 'endMarkedContent' }]);
+  assert.deepEqual(readTaggedTables(tree, items), [{ rows: [['Nombre', 'Cantidad'], ['Lápiz', '24']] }]);
+});
+
 test('enforces both the upload and page limits', async (context) => {
   const app = setup(context);
-  const oversized = await extract(app, { body: Buffer.alloc(10 * 1024 * 1024 + 1) });
+  const oversized = await extract(app, { body: Buffer.alloc(50 * 1024 * 1024 + 1) });
   assert.equal(oversized.statusCode, 413);
   const pdf = await PDFDocument.create();
-  for (let page = 0; page < 21; page++) pdf.addPage();
+  for (let page = 0; page < 251; page++) pdf.addPage();
   const tooMany = await extract(app, { body: Buffer.from(await pdf.save()) });
   assert.equal(tooMany.statusCode, 422);
   assert.equal(tooMany.json().error, 'too_many_pages');
@@ -128,7 +182,7 @@ test('serves the offline workspace and its own example without revealing the API
   assert.match(workspace.headers['content-security-policy'], /default-src 'self'/);
   assert.match(workspace.body, /Probar PDF de ejemplo/);
   const config = (await app.inject('/workspace/config')).json();
-  assert.deepEqual(config, { maxUploadBytes: 10 * 1024 * 1024, maxPages: 20, tokenRequired: true });
+  assert.deepEqual(config, { maxUploadBytes: 50 * 1024 * 1024, maxPages: 250, tokenRequired: true });
   const pdf = await app.inject('/workspace/example.pdf');
   assert.equal(pdf.headers['content-type'], 'application/pdf');
   assert.deepEqual(pdf.rawPayload, sample);

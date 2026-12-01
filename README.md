@@ -2,7 +2,7 @@
 
 Extract text from scanned and digital PDFs with local OCR. Get JSON per page and send only pages that need a second look to a review step in n8n or your own script.
 
-- Reuses the PDF's text layer when present and runs OCR on image-only pages.
+- Reuses the PDF's text layer when present and runs OCR on image-only pages. Hybrid mode also reads text inside large embedded images and extracts tagged table rows.
 - Includes English and Spanish OCR models. Once installed, the API processes files offline on a CPU.
 - Returns the extraction method, OCR confidence, and review reasons for each page. The API keeps no document history.
 
@@ -16,7 +16,7 @@ docker compose up --build -d
 
 If you have Node.js 22.13+ or 24+, you can run `npm ci` and `npm start` instead.
 
-Open [the local workspace](http://127.0.0.1:8080/) to try the demo or drop PDFs anywhere in the window. Compare the original page with its extracted text, jump to the next page needing review, or run OCR again on a single page. Use the OCR settings to change the language and confidence threshold. The workspace can export one document as TXT or JSON and the processed queue as a single JSON file. Manual review decisions appear as `reviewed_pages` in the browser's JSON export.
+Open [the local workspace](http://127.0.0.1:8080/) to try the demo or drop PDFs anywhere in the window. Follow extraction progress by page, jump to a page by number, or stop an extraction. The browser uses hybrid mode by default. Use the OCR settings to change the method, language, and confidence threshold. The workspace can export one document as TXT or JSON and the processed queue as a single JSON file. Manual review decisions appear as `reviewed_pages` in the browser's JSON export.
 
 The workspace runs in Spanish and keeps the current documents and review state in the active browser tab. It serves the preview renderer and OCR dependencies locally.
 
@@ -47,14 +47,18 @@ If you configured a token, attach an n8n Header Auth credential for `Authorizati
 
 | Query parameter | Default | Options |
 | --- | --- | --- |
-| `ocr` | `auto` | `auto` uses existing text first. `force` runs OCR on all pages. `off` reads the text layer only. |
+| `ocr` | `auto` | `auto` uses existing text first. `hybrid` adds tagged tables and OCR on large embedded images. `force` runs OCR on all pages. `off` reads the text layer only. |
 | `lang` | `eng+spa` | `eng`, `spa`, or `eng%2Bspa` in a URL. |
 | `min_confidence` | `75` | Integer from 0 to 100. Pages with a lower OCR score are flagged for review. |
 | `page` | All pages | A 1-based page number to extract individually. |
 
 The response contains `page_count`, `needs_review`, `review_pages` and `pages`. When you specify `page`, `page_count` still describes the whole PDF and `pages` and review fields describe the requested page. The OCR score helps prioritize human review. It represents the engine's confidence, and accuracy can vary with image quality. The score is `null` for digital text and when no text was found. A page with a text layer that covers only part of the page can be retried with `ocr=force`.
 
-This version handles printed text. Tables are returned as text and may lose their layout. Input is capped at 10 MiB and 20 pages per PDF. The instance processes one document at a time and returns `429` with `Retry-After` while busy. Extraction times out after 90 seconds. Password-protected and invalid PDFs return `422`.
+In hybrid mode, each page keeps its native `text`. It can also include `tables` with `rows` arrays and `image_text` with the text and OCR confidence for each large detected image. Image readings are flagged for verification against the original. Tagged tables carry cell text and row order. Merged cells, untagged tables, and small labels may still need manual review.
+
+PDFs may contain up to 250 pages and 50 MiB. The instance processes one document at a time and returns `429` with `Retry-After` while busy. Extraction times out after 90 seconds without page progress. A page that cannot be read is returned with `extraction_failed` as a review reason; other readable pages remain available. Password-protected and invalid PDFs return `422`.
+
+Send `Accept: application/x-ndjson` for long jobs. The server sends `progress` events with `page`, `completed`, and `total`, followed by a `result` event with the normal JSON payload or an `error` event if processing fails after the stream starts. Closing the connection stops the extraction.
 
 ## Configuration
 
