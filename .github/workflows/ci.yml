@@ -70,16 +70,17 @@ jobs:
             docker.n8n.io/n8nio/n8n:2.49.9 import:workflow --input=/workflow.json
           docker run --rm --network container:pdf-ocr-test \
             --volume n8n-ocr-test:/home/node/.n8n \
-            --env N8N_DIAGNOSTICS_ENABLED=false --env N8N_LOG_LEVEL=error \
+            --env N8N_DIAGNOSTICS_ENABLED=false --env N8N_LOG_LEVEL=info \
             docker.n8n.io/n8nio/n8n:2.49.9 execute --id=pdfOcrReviewTest --rawOutput \
             > "$RUNNER_TEMP/n8n-output.txt"
           node --input-type=module -e '
             import assert from "node:assert/strict";
             import { readFileSync } from "node:fs";
             const raw = readFileSync(process.env.RUNNER_TEMP + "/n8n-output.txt", "utf8");
-            const jsonStart = raw.search(/^\{\s*$/m);
-            assert.ok(jsonStart >= 0, "n8n did not return an execution result");
-            const run = JSON.parse(raw.slice(jsonStart));
+            const jsonStart = raw.indexOf("{\n  \"");
+            const jsonEnd = raw.lastIndexOf("\n}");
+            assert.ok(jsonStart >= 0 && jsonEnd > jsonStart, "n8n did not return an execution result");
+            const run = JSON.parse(raw.slice(jsonStart, jsonEnd + 2));
             const route = run.data.resultData.runData["Needs Human Review?"][0].data.main;
             assert.deepEqual(route[0].map((item) => item.json.page), [3]);
             assert.deepEqual(route[1].map((item) => item.json.page), [1, 2]);
