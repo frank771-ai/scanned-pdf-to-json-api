@@ -1,6 +1,6 @@
 {
   "name": "scanned-pdf-to-json-api",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Self-hosted scanned PDF to JSON API with per-page OCR confidence for n8n and scripts",
   "license": "MIT",

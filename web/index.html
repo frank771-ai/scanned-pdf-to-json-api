@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PDF a JSON · Estudio OCR</title>
+  <link rel="stylesheet" href="/workspace/workspace.css">
+  <script type="module" src="/workspace/workspace.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand"><span class="brand-icon" aria-hidden="true"></span><span>PDF<span class="brand-divider">/</span>JSON</span></div>
+      <div class="masthead-links">
+        <span class="local-status"><span aria-hidden="true"></span>Procesamiento local</span>
+        <a href="https://github.com/frank771-ai/scanned-pdf-to-json-api" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero" aria-labelledby="workspace-title">
+      <div>
+        <h1 id="workspace-title">Convierte PDFs en <span>texto.</span></h1>
+        <p>Compara el original con la extracción, revisa páginas dudosas y exporta los resultados.</p>
+      </div>
+      <button class="button secondary" type="button" id="demo">Probar PDF de ejemplo <span aria-hidden="true">↗</span></button>
+    </section>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="Documentos y ajustes">
+        <section class="panel queue-panel" aria-labelledby="queue-title">
+          <div class="panel-heading">
+            <h2 id="queue-title">Documentos</h2>
+            <span class="count" id="queue-count">0</span>
+          </div>
+          <div class="drop-zone" id="drop-zone">
+            <label for="files">
+              <span class="drop-icon" aria-hidden="true">+</span>
+              <strong>Elegir PDFs</strong>
+              <span>También puedes arrastrarlos aquí</span>
+            </label>
+            <input id="files" type="file" accept=".pdf,application/pdf" multiple aria-describedby="file-limits">
+          </div>
+          <p class="hint" id="file-limits"></p>
+          <ul class="queue" id="queue" aria-label="Cola de documentos"></ul>
+          <button class="button primary full" type="button" id="process" disabled>Procesar cola</button>
+          <p class="queue-status" id="queue-status" role="status"></p>
+        </section>
+        <section class="panel settings-panel" aria-labelledby="settings-title">
+          <div class="panel-heading"><h2 id="settings-title">Ajustes de OCR</h2></div>
+          <div class="settings-body">
+            <label for="language">Idioma del documento</label>
+            <select id="language">
+              <option value="eng+spa">Español e inglés</option>
+              <option value="spa">Español</option>
+              <option value="eng">Inglés</option>
+            </select>
+            <label for="mode">Método de extracción</label>
+            <select id="mode">
+              <option value="auto">Automático</option>
+              <option value="force">OCR en todas las páginas</option>
+              <option value="off">Solo texto digital</option>
+            </select>
+            <div class="range-label">
+              <label for="threshold">Confianza mínima</label>
+              <output id="threshold-value" for="threshold">75 %</output>
+            </div>
+            <input id="threshold" type="range" min="0" max="100" value="75" aria-describedby="threshold-hint">
+            <p class="hint" id="threshold-hint">Las páginas por debajo de esta puntuación van a revisión al procesar.</p>
+            <div id="token-setting" hidden>
+              <label for="token">Token de acceso</label>
+              <input id="token" type="password" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="workbench" aria-labelledby="active-title">
+        <div class="panel document-bar">
+          <div class="document-summary">
+            <h2 id="active-title">Selecciona un PDF</h2>
+            <p id="active-info">La vista previa y el texto extraído aparecen aquí.</p>
+          </div>
+          <div class="export-actions">
+            <button class="button secondary small" type="button" id="retry" hidden>Reprocesar</button>
+            <button class="button secondary small" type="button" id="download-txt" disabled>Descargar TXT</button>
+            <button class="button secondary small" type="button" id="download-json" disabled>Descargar JSON</button>
+          </div>
+        </div>
+
+        <div class="panes">
+          <section class="panel preview-panel" aria-labelledby="preview-title">
+            <div class="panel-heading">
+              <h2 id="preview-title">Vista previa</h2>
+              <div class="zoom-controls" aria-label="Zoom de la vista previa">
+                <button type="button" id="zoom-out" aria-label="Alejar" disabled>−</button>
+                <button type="button" id="zoom-reset" aria-label="Restablecer zoom" disabled>100 %</button>
+                <button type="button" id="zoom-in" aria-label="Acercar" disabled>+</button>
+                <button type="button" id="rotate" aria-label="Girar la vista previa 90 grados" title="Girar 90°" disabled>↻</button>
+              </div>
+            </div>
+            <div id="paper-viewport" class="paper-viewport" tabindex="0" aria-label="Página del PDF original">
+              <div id="paper-stage" class="paper-stage" hidden>
+                <canvas id="pdf-canvas" aria-label="Vista renderizada de la página"></canvas>
+              </div>
+              <p class="empty-state" id="preview-message">Abre un PDF para ver sus páginas.</p>
+              <div class="scanline" aria-hidden="true"></div>
+            </div>
+            <div class="page-navigation" aria-label="Navegación por páginas">
+              <button class="button secondary icon" type="button" id="prev-page" aria-label="Página anterior" disabled>‹</button>
+              <span id="page-position">Página —</span>
+              <button class="button secondary icon" type="button" id="next-page" aria-label="Página siguiente" disabled>›</button>
+            </div>
+          </section>
+
+          <section class="panel result-panel" aria-labelledby="result-title">
+            <div class="panel-heading">
+              <h2 id="result-title">Texto extraído</h2>
+              <div class="segment" aria-label="Formato del resultado">
+                <button type="button" id="show-text" aria-pressed="true" disabled>Texto</button>
+                <button type="button" id="show-json" aria-pressed="false" disabled>JSON</button>
+              </div>
+            </div>
+            <div class="result-body" id="result-body">
+              <p class="empty-state" id="result-message">Procesa un PDF para extraer su texto.</p>
+              <div id="result-text" hidden>
+                <div class="result-filters">
+                  <input id="search" type="search" placeholder="Buscar en el documento" aria-label="Buscar en el documento">
+                  <select id="filter" aria-label="Filtrar páginas">
+                    <option value="all">Todas</option>
+                    <option value="review">Por revisar</option>
+                    <option value="reviewed">Revisadas</option>
+                  </select>
+                </div>
+                <div class="page-list" id="page-list" aria-label="Páginas encontradas"></div>
+                <div id="page-result">
+                  <div class="page-result-heading">
+                    <h3 id="text-title">Página 1</h3>
+                    <span id="method" class="method"></span>
+                  </div>
+                  <div class="confidence" id="confidence" hidden>
+                    <label for="confidence-bar">Confianza del OCR</label>
+                    <span id="confidence-value"></span>
+                    <progress id="confidence-bar" max="100"></progress>
+                  </div>
+                  <pre class="extracted" id="extracted" tabindex="0"></pre>
+                  <p class="hint review-note" id="review-note" hidden></p>
+                </div>
+                <p class="empty-state" id="no-matches" hidden>No hay páginas que coincidan.</p>
+              </div>
+              <pre class="json-view" id="result-json" tabindex="0" hidden></pre>
+            </div>
+            <div class="result-actions">
+              <button class="button secondary small" type="button" id="copy" disabled>Copiar texto</button>
+              <button class="button secondary small" type="button" id="review" hidden>Marcar revisada</button>
+              <span class="copy-status" id="copy-status" role="status"></span>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -102,3 +102,20 @@ test('honors an optional bearer token without restricting health checks', async 
     query: '?ocr=off', headers: { authorization: 'Bearer example-test-token' },
   })).statusCode, 200);
 });
+
+test('serves the offline workspace and its own example without revealing the API key', async (context) => {
+  const app = setup(context, { apiKey: 'example-test-token' });
+  const workspace = await app.inject('/');
+  assert.equal(workspace.statusCode, 200);
+  assert.match(workspace.headers['content-type'], /text\/html/);
+  assert.match(workspace.headers['content-security-policy'], /default-src 'self'/);
+  assert.match(workspace.body, /Probar PDF de ejemplo/);
+  const config = (await app.inject('/workspace/config')).json();
+  assert.deepEqual(config, { maxUploadBytes: 10 * 1024 * 1024, maxPages: 20, tokenRequired: true });
+  const pdf = await app.inject('/workspace/example.pdf');
+  assert.equal(pdf.headers['content-type'], 'application/pdf');
+  assert.deepEqual(pdf.rawPayload, sample);
+  const worker = await app.inject('/pdfjs/pdf.worker.min.mjs');
+  assert.equal(worker.statusCode, 200);
+  assert.match(worker.headers['content-type'], /text\/javascript/);
+});

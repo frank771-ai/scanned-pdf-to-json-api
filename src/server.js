@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import Fastify from 'fastify';
+import { maxPages, maxUploadBytes } from './limits.js';
+import { registerWorkspace } from './workspace.js';
 
-const maxUploadBytes = 10 * 1024 * 1024;
 const require = createRequire(import.meta.url);
 const bundledModels = ['eng', 'spa'];
 const querySchema = {
@@ -22,7 +23,7 @@ const querySchema = {
 const extractionErrors = {
   encrypted_pdf: [422, 'Password-protected PDFs cannot be processed.'],
   invalid_pdf: [422, 'The request must contain a valid PDF.'],
-  too_many_pages: [422, 'PDFs must have at most 20 pages.'],
+  too_many_pages: [422, 'PDFs must have at most ' + maxPages + ' pages.'],
   extraction_failed: [422, 'Could not extract text from this PDF.'],
   extraction_timeout: [504, 'Extraction exceeded its time limit.'],
 };
@@ -82,6 +83,7 @@ export function buildServer({ apiKey = process.env.OCR_API_KEY ?? '' } = {}) {
   );
 
   app.get('/health', async () => ({ status: 'ok' }));
+  registerWorkspace(app, { maxUploadBytes, maxPages, tokenRequired: Boolean(expectedToken) });
   app.post('/v1/extract', {
     schema: { querystring: querySchema },
     onRequest: async (request, reply) => {

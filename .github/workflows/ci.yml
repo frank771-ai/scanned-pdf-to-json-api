@@ -20,11 +20,9 @@ jobs:
       - name: Run the container without internet
         run: |
           docker build -t scanned-pdf-to-json-api .
-          docker run --detach --network none --name pdf-ocr-test \
-            --volume "$PWD/examples:/examples:ro" scanned-pdf-to-json-api
+          docker run --detach --network none --name pdf-ocr-test scanned-pdf-to-json-api
           docker exec pdf-ocr-test node --input-type=module -e '
             import assert from "node:assert/strict";
-            import { readFile } from "node:fs/promises";
             const origin = "http://127.0.0.1:8080";
             let health;
             for (let attempt = 0; attempt < 25; attempt++) {
@@ -33,10 +31,15 @@ jobs:
               await new Promise((resolve) => setTimeout(resolve, 400));
             }
             assert.ok(health?.ok, "API did not start");
+            const workspace = await fetch(origin + "/");
+            assert.equal(workspace.status, 200);
+            assert.match(await workspace.text(), /Probar PDF de ejemplo/);
+            const sample = await fetch(origin + "/workspace/example.pdf");
+            assert.equal(sample.status, 200);
             const response = await fetch(origin + "/v1/extract", {
               method: "POST",
               headers: { "Content-Type": "application/pdf" },
-              body: await readFile("/examples/mixed.pdf"),
+              body: await sample.arrayBuffer(),
             });
             assert.equal(response.status, 200);
             const result = await response.json();
@@ -47,19 +50,12 @@ jobs:
           '
       - name: Import and execute the n8n workflow
         run: |
-          docker exec --detach pdf-ocr-test node -e '
-            const pdf = require("node:fs").readFileSync("/examples/mixed.pdf");
-            require("node:http").createServer((_request, response) => {
-              response.setHeader("Content-Type", "application/pdf");
-              response.end(pdf);
-            }).listen(8081, "127.0.0.1");
-          '
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
             const workflow = JSON.parse(readFileSync("examples/n8n-pdf-ocr.json", "utf8"));
             workflow.id = "pdfOcrReviewTest";
             workflow.nodes.find((node) => node.name === "Download Sample PDF").parameters.url =
-              "http://127.0.0.1:8081/mixed.pdf";
+              "http://127.0.0.1:8080/workspace/example.pdf";
             writeFileSync(process.env.RUNNER_TEMP + "/workflow.json", JSON.stringify(workflow));
           '
           docker volume create n8n-ocr-test
