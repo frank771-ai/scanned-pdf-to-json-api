@@ -1,4 +1,5 @@
 import { createPreview } from './preview.js';
+import './appearance.js';
 
 const element = (id) => document.getElementById(id);
 const jobs = [];
@@ -9,11 +10,14 @@ let selected;
 let running = false;
 let loadingDemo = false;
 let view = 'text';
+let dragDepth = 0;
 
 const queue = element('queue');
 const files = element('files');
-const dropZone = element('drop-zone');
+const dropOverlay = element('drop-overlay');
 const status = element('queue-status');
+const settings = element('settings');
+const exportMenu = element('export-menu');
 const search = element('search');
 const filter = element('filter');
 const pageList = element('page-list');
@@ -40,6 +44,7 @@ const errors = {
   encrypted_pdf: 'El PDF está protegido con contraseña.',
   invalid_pdf: 'El archivo no contiene un PDF válido.',
   too_many_pages: 'Este PDF supera el límite de páginas.',
+  page_out_of_range: 'Esta página no está en el documento.',
   extraction_timeout: 'La extracción tardó demasiado. Puedes reintentar.',
   unauthorized: 'Verifica el token en Ajustes de OCR.',
   busy: 'La API está procesando otro documento. Puedes reintentar.',
@@ -104,9 +109,12 @@ function renderQueue() {
   queue.replaceChildren(...rows);
   if (focused) queue.querySelector('[data-queue-control="' + focused + '"]')?.focus();
   element('queue-count').textContent = String(jobs.length);
-  element('process').disabled = running || loadingDemo || !jobs.some((job) => job.state === 'queued');
+  const pending = jobs.filter((job) => job.state === 'queued').length;
+  element('process').textContent = pending > 1 ? 'Extraer ' + pending + ' PDFs' : 'Extraer texto';
+  element('process').disabled = running || loadingDemo || !pending;
   element('demo').disabled = !config || running || loadingDemo;
   files.disabled = !config || loadingDemo || running;
+  for (const id of ['language', 'mode', 'threshold', 'token']) element(id).disabled = running;
 }
 
 function renderHeader() {
@@ -129,9 +137,11 @@ function renderHeader() {
   const retry = element('retry');
   retry.hidden = !(selected?.result || selected?.state === 'failed');
   retry.disabled = running || loadingDemo;
-  retry.textContent = selected?.state === 'failed' ? 'Reintentar' : 'Reprocesar';
-  element('download-txt').disabled = !selected?.result;
-  element('download-json').disabled = !selected?.result;
+  retry.textContent = selected?.state === 'failed' ? 'Reintentar documento' : 'Volver a extraer';
+  exportMenu.hidden = !selected?.result;
+  if (exportMenu.hidden) exportMenu.open = false;
+  element('export-actions').hidden = retry.hidden && exportMenu.hidden;
+  element('download-batch').hidden = jobs.filter((job) => job.result).length < 2;
 }
 
 function renderNavigation() {
@@ -188,6 +198,7 @@ function renderResults() {
   const job = selected;
   const result = job?.result;
   const copy = element('copy');
+  const reocr = element('reocr');
   const review = element('review');
   const resultMessage = element('result-message');
   element('result-text').hidden = !result || view !== 'text';
@@ -205,6 +216,7 @@ function renderResults() {
   element('show-json').setAttribute('aria-pressed', String(view === 'json'));
   copy.textContent = view === 'json' ? 'Copiar JSON' : 'Copiar texto';
   copy.disabled = true;
+  reocr.hidden = true;
   review.hidden = true;
   if (!result) {
     pageList.replaceChildren();
@@ -218,6 +230,11 @@ function renderResults() {
   }
 
   const available = includedPages(job);
+  const pending = unreviewed(job);
+  element('review-strip').hidden = !pending.length;
+  element('review-count').textContent = pending.length +
+    (pending.length === 1 ? ' página por revisar' : ' páginas por revisar');
+  element('next-review').disabled = pending.length === 1 && pending[0] === job.page;
   renderPageList(job, available);
   element('page-result').hidden = !available.length;
   element('no-matches').hidden = Boolean(available.length);
@@ -239,7 +256,10 @@ function renderResults() {
   note.textContent = reviewed ? 'Página revisada manualmente.' : page.review_reasons.includes('no_text')
     ? 'Por revisar · No se detectó texto.' : 'Por revisar · La confianza está por debajo del límite.';
   copy.disabled = !page.text;
+  reocr.hidden = false;
+  reocr.disabled = running;
   review.hidden = !page.needs_review;
+  review.disabled = processing;
   review.textContent = reviewed ? 'Deshacer revisión' : 'Marcar revisada';
 }
 
@@ -253,6 +273,7 @@ function render() {
 function select(job) {
   if (selected === job) return;
   selected = job;
+  exportMenu.open = false;
   search.value = '';
   filter.value = 'all';
   view = 'text';
@@ -265,7 +286,10 @@ function removeJob(job) {
   if (job.state === 'processing') return;
   jobs.splice(jobs.indexOf(job), 1);
   if (selected === job) select(jobs[0]);
-  else renderQueue();
+  else {
+    renderQueue();
+    renderHeader();
+  }
   if (document.activeElement === document.body) {
     (queue.querySelector('.selected .queue-select') ?? files).focus();
   }
@@ -323,39 +347,53 @@ function applyFilter() {
   else renderResults();
 }
 
-async function processDocuments(documents) {
+function replacePage(job, page) {
+  const pages = job.result.pages.map((previous) => previous.page === page.page ? page : previous);
+  const reviewPages = pages.filter((item) => item.needs_review).map((item) => item.page);
+  job.result = { ...job.result, pages, review_pages: reviewPages, needs_review: reviewPages.length > 0 };
+  job.reviewed.delete(page.page);
+}
+
+async function processDocuments(documents, page) {
   if (running || !documents.length) return;
   const tokenInput = element('token');
   const token = tokenInput.value.trim();
   if (config.tokenRequired && !token) {
     announce('Introduce el token en Ajustes de OCR para continuar.', true);
+    settings.open = true;
     tokenInput.focus();
     return;
   }
   running = true;
   const options = new URLSearchParams({
-    ocr: element('mode').value,
+    ocr: page ? 'force' : element('mode').value,
     lang: element('language').value,
     min_confidence: element('threshold').value,
   });
+  if (page) options.set('page', String(page));
   const headers = { 'Content-Type': 'application/pdf' };
   if (config.tokenRequired && token) headers.Authorization = 'Bearer ' + token;
   let completed = 0;
   let failed = 0;
   try {
-    for (const job of documents) {
+    for (const [index, job] of documents.entries()) {
       if (!jobs.includes(job)) continue;
       job.state = 'processing';
       job.error = '';
       render();
-      announce('Procesando ' + job.file.name + '…');
+      const position = documents.length > 1 ? (index + 1) + ' de ' + documents.length + ' · ' : '';
+      announce(page ? 'Releyendo la página ' + page + '…' : position + 'Extrayendo ' + job.file.name + '…');
       try {
         const response = await fetch('/v1/extract?' + options, { method: 'POST', headers, body: job.file });
         const data = await response.json();
         if (!response.ok) throw new Error(errors[data.error] || errors[data.code] || 'No se pudo extraer el texto.');
-        job.result = data;
-        job.page = Math.min(job.page, data.page_count);
-        job.reviewed.clear();
+        if (page) {
+          replacePage(job, data.pages[0]);
+        } else {
+          job.result = data;
+          job.page = Math.min(job.page, data.page_count);
+          job.reviewed.clear();
+        }
         job.state = 'done';
         completed++;
         if (selected === job) preview.showPage(job.page);
@@ -369,42 +407,71 @@ async function processDocuments(documents) {
   } finally {
     running = false;
     render();
-    announce(completed + (completed === 1 ? ' documento procesado.' : ' documentos procesados.') +
+    if (page) {
+      announce(failed ? 'No se pudo releer la página ' + page + '.' : 'Página ' + page + ' actualizada.', Boolean(failed));
+    } else announce(completed + (completed === 1 ? ' documento procesado.' : ' documentos procesados.') +
       (failed ? ' ' + failed + (failed === 1 ? ' con error.' : ' con errores.') : ''), Boolean(failed));
   }
 }
 
-function download(extension) {
-  const job = selected;
-  if (!job?.result) return;
-  const json = extension === 'json';
-  const content = json ? JSON.stringify(documentResult(job), null, 2) :
-    job.result.pages.map((page) => 'Página ' + page.page + '\n\n' + page.text).join('\n\n\f\n\n');
-  const url = URL.createObjectURL(new Blob([content + '\n'], {
-    type: json ? 'application/json' : 'text/plain;charset=utf-8',
-  }));
+function downloadFile(name, type, content) {
+  const url = URL.createObjectURL(new Blob([content + '\n'], { type }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = job.file.name.replace(/\.pdf$/i, '') + '.' + extension;
+  link.download = name;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  exportMenu.open = false;
+  exportMenu.querySelector('summary').focus();
+}
+
+function downloadDocument(extension) {
+  const job = selected;
+  if (!job?.result) return;
+  const name = job.file.name.replace(/\.pdf$/i, '') + '.' + extension;
+  if (extension === 'json') {
+    downloadFile(name, 'application/json', JSON.stringify(documentResult(job), null, 2));
+    return;
+  }
+  const text = job.result.pages.map((page) => 'Página ' + page.page + '\n\n' + page.text).join('\n\n\f\n\n');
+  downloadFile(name, 'text/plain;charset=utf-8', text);
+}
+
+function updateSettingsSummary() {
+  const threshold = element('threshold').value + ' %';
+  element('threshold-value').value = threshold;
+  const language = element('language').selectedOptions[0].label;
+  element('settings-summary').textContent = language + ' · ' + threshold;
 }
 
 files.addEventListener('change', () => {
   addFiles(files.files);
   files.value = '';
 });
-for (const eventName of ['dragenter', 'dragover', 'dragleave', 'drop']) {
-  dropZone.addEventListener(eventName, (event) => {
-    event.preventDefault();
-    if (eventName === 'dragleave' && dropZone.contains(event.relatedTarget)) return;
-    const over = !running && !loadingDemo && (eventName === 'dragenter' || eventName === 'dragover');
-    dropZone.classList.toggle('dragging', over);
-    if (eventName === 'drop' && !running && !loadingDemo) addFiles(event.dataTransfer.files);
-  });
-}
+window.addEventListener('dragenter', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  dragDepth++;
+  dropOverlay.hidden = !config || running || loadingDemo;
+});
+window.addEventListener('dragover', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = running || loadingDemo ? 'none' : 'copy';
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) dropOverlay.hidden = true;
+});
+window.addEventListener('drop', (event) => {
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  if (!running && !loadingDemo) addFiles(event.dataTransfer.files);
+});
 element('demo').addEventListener('click', async () => {
   let demo = jobs.find((job) => job.example);
   if (!demo) {
@@ -432,11 +499,17 @@ element('demo').addEventListener('click', async () => {
 
 element('process').addEventListener('click', () => processDocuments(jobs.filter((job) => job.state === 'queued')));
 element('retry').addEventListener('click', () => selected && processDocuments([selected]));
-element('threshold').addEventListener('input', (event) => {
-  element('threshold-value').value = event.target.value + ' %';
-});
+element('reocr').addEventListener('click', () => selected?.result && processDocuments([selected], selected.page));
+element('threshold').addEventListener('input', updateSettingsSummary);
+element('language').addEventListener('change', updateSettingsSummary);
 element('prev-page').addEventListener('click', () => goTo(selected.page - 1));
 element('next-page').addEventListener('click', () => goTo(selected.page + 1));
+element('paper-viewport').addEventListener('keydown', (event) => {
+  if (!selected || !pageCount() || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || preview.zoom > 1) return;
+  event.preventDefault();
+  goTo(selected.page + (event.key === 'ArrowLeft' ? -1 : 1));
+});
 element('zoom-out').addEventListener('click', () => { preview.setZoom(preview.zoom - .25); renderNavigation(); });
 element('zoom-in').addEventListener('click', () => { preview.setZoom(preview.zoom + .25); renderNavigation(); });
 element('zoom-reset').addEventListener('click', () => { preview.setZoom(1); renderNavigation(); });
@@ -472,8 +545,31 @@ element('review').addEventListener('click', () => {
   applyFilter();
   if (element('review').hidden) filter.focus();
 });
-element('download-txt').addEventListener('click', () => download('txt'));
-element('download-json').addEventListener('click', () => download('json'));
+element('next-review').addEventListener('click', () => {
+  const pending = unreviewed(selected);
+  if (!pending.length) return;
+  search.value = '';
+  filter.value = 'review';
+  goTo(pending.find((page) => page > selected.page) ?? pending[0]);
+  if (element('next-review').disabled) element('review').focus();
+});
+element('download-txt').addEventListener('click', () => downloadDocument('txt'));
+element('download-json').addEventListener('click', () => downloadDocument('json'));
+element('download-batch').addEventListener('click', () => {
+  const documents = jobs.filter((job) => job.result).map((job) => ({
+    filename: job.file.name,
+    ...documentResult(job),
+  }));
+  downloadFile('lote-ocr.json', 'application/json', JSON.stringify({ documents }, null, 2));
+});
+document.addEventListener('click', (event) => {
+  if (exportMenu.open && !exportMenu.contains(event.target)) exportMenu.open = false;
+});
+exportMenu.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !exportMenu.open) return;
+  exportMenu.open = false;
+  exportMenu.querySelector('summary').focus();
+});
 
 render();
 try {

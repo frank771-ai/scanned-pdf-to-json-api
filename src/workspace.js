@@ -42,6 +42,7 @@ export function registerWorkspace(app, config) {
     ['workspace.css', 'text/css; charset=utf-8'],
     ['workspace.js', javascript],
     ['preview.js', javascript],
+    ['appearance.js', javascript],
   ]) {
     app.get('/workspace/' + name, async (_request, reply) => {
       return sendFile(reply, new URL(name, web), type);

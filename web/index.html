@@ -4,16 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>PDF a JSON · Estudio OCR</title>
+  <title>Estudio OCR · PDF a texto</title>
   <link rel="stylesheet" href="/workspace/workspace.css">
   <script type="module" src="/workspace/workspace.js"></script>
 </head>
 <body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true" hidden>
+    <span class="drop-icon" aria-hidden="true">+</span>
+    <strong>Suelta los PDFs para añadirlos</strong>
+  </div>
   <header class="masthead">
     <div class="shell masthead-inner">
-      <div class="brand"><span class="brand-icon" aria-hidden="true"></span><span>PDF<span class="brand-divider">/</span>JSON</span></div>
+      <div class="brand"><span class="brand-icon" aria-hidden="true"></span><span>Estudio OCR</span></div>
       <div class="masthead-links">
-        <span class="local-status"><span aria-hidden="true"></span>Procesamiento local</span>
+        <span class="local-status"><span aria-hidden="true"></span>OCR local</span>
         <a href="https://github.com/frank771-ai/scanned-pdf-to-json-api" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -22,8 +27,8 @@
   <main class="shell">
     <section class="hero" aria-labelledby="workspace-title">
       <div>
-        <h1 id="workspace-title">Convierte PDFs en <span>texto.</span></h1>
-        <p>Compara el original con la extracción, revisa páginas dudosas y exporta los resultados.</p>
+        <h1 id="workspace-title">Tus PDFs, <span>en texto.</span></h1>
+        <p>Arrastra un PDF, extrae su texto y revisa el resultado junto al original.</p>
       </div>
       <button class="button secondary" type="button" id="demo">Probar PDF de ejemplo <span aria-hidden="true">↗</span></button>
     </section>
@@ -38,18 +43,24 @@
           <div class="drop-zone" id="drop-zone">
             <label for="files">
               <span class="drop-icon" aria-hidden="true">+</span>
-              <strong>Elegir PDFs</strong>
-              <span>También puedes arrastrarlos aquí</span>
+              <strong>Añadir PDFs</strong>
+              <span>Arrástralos aquí o selecciónalos</span>
             </label>
             <input id="files" type="file" accept=".pdf,application/pdf" multiple aria-describedby="file-limits">
           </div>
           <p class="hint" id="file-limits"></p>
           <ul class="queue" id="queue" aria-label="Cola de documentos"></ul>
-          <button class="button primary full" type="button" id="process" disabled>Procesar cola</button>
+          <button class="button primary full" type="button" id="process" disabled>Extraer texto</button>
           <p class="queue-status" id="queue-status" role="status"></p>
         </section>
-        <section class="panel settings-panel" aria-labelledby="settings-title">
-          <div class="panel-heading"><h2 id="settings-title">Ajustes de OCR</h2></div>
+        <details class="panel settings-panel" id="settings">
+          <summary class="settings-trigger">
+            <span>
+              <strong>Ajustes de OCR</strong>
+              <small id="settings-summary">Español e inglés · 75 %</small>
+            </span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
           <div class="settings-body">
             <label for="language">Idioma del documento</label>
             <select id="language">
@@ -74,7 +85,7 @@
               <input id="token" type="password" autocomplete="off" spellcheck="false">
             </div>
           </div>
-        </section>
+        </details>
       </aside>
 
       <section class="workbench" aria-labelledby="active-title">
@@ -83,10 +94,16 @@
             <h2 id="active-title">Selecciona un PDF</h2>
             <p id="active-info">La vista previa y el texto extraído aparecen aquí.</p>
           </div>
-          <div class="export-actions">
-            <button class="button secondary small" type="button" id="retry" hidden>Reprocesar</button>
-            <button class="button secondary small" type="button" id="download-txt" disabled>Descargar TXT</button>
-            <button class="button secondary small" type="button" id="download-json" disabled>Descargar JSON</button>
+          <div class="export-actions" id="export-actions" hidden>
+            <button class="button secondary small" type="button" id="retry" hidden>Volver a extraer</button>
+            <details class="export-menu" id="export-menu" hidden>
+              <summary class="button secondary small">Exportar <span class="chevron" aria-hidden="true"></span></summary>
+              <div class="export-options">
+                <button type="button" id="download-txt">Documento en TXT</button>
+                <button type="button" id="download-json">Documento en JSON</button>
+                <button type="button" id="download-batch" hidden>Cola completa en JSON</button>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -109,9 +126,9 @@
               <div class="scanline" aria-hidden="true"></div>
             </div>
             <div class="page-navigation" aria-label="Navegación por páginas">
-              <button class="button secondary icon" type="button" id="prev-page" aria-label="Página anterior" disabled>‹</button>
+              <button class="button secondary icon" type="button" id="prev-page" aria-label="Página anterior" title="Flecha izquierda en el visor" disabled>‹</button>
               <span id="page-position">Página —</span>
-              <button class="button secondary icon" type="button" id="next-page" aria-label="Página siguiente" disabled>›</button>
+              <button class="button secondary icon" type="button" id="next-page" aria-label="Página siguiente" title="Flecha derecha en el visor" disabled>›</button>
             </div>
           </section>
 
@@ -126,6 +143,10 @@
             <div class="result-body" id="result-body">
               <p class="empty-state" id="result-message">Procesa un PDF para extraer su texto.</p>
               <div id="result-text" hidden>
+                <div class="review-strip" id="review-strip" hidden>
+                  <span id="review-count"></span>
+                  <button class="button small" type="button" id="next-review">Siguiente pendiente <span aria-hidden="true">›</span></button>
+                </div>
                 <div class="result-filters">
                   <input id="search" type="search" placeholder="Buscar en el documento" aria-label="Buscar en el documento">
                   <select id="filter" aria-label="Filtrar páginas">
@@ -154,6 +175,7 @@
             </div>
             <div class="result-actions">
               <button class="button secondary small" type="button" id="copy" disabled>Copiar texto</button>
+              <button class="button secondary small" type="button" id="reocr" hidden>Releer con OCR</button>
               <button class="button secondary small" type="button" id="review" hidden>Marcar revisada</button>
               <span class="copy-status" id="copy-status" role="status"></span>
             </div>

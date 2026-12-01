@@ -17,6 +17,7 @@ const querySchema = {
     ocr: { type: 'string', enum: ['auto', 'force', 'off'], default: 'auto' },
     lang: { type: 'string', enum: ['eng', 'spa', 'eng+spa'], default: 'eng+spa' },
     min_confidence: { type: 'integer', minimum: 0, maximum: 100, default: 75 },
+    page: { type: 'integer', minimum: 1 },
   },
 };
 
@@ -24,6 +25,7 @@ const extractionErrors = {
   encrypted_pdf: [422, 'Password-protected PDFs cannot be processed.'],
   invalid_pdf: [422, 'The request must contain a valid PDF.'],
   too_many_pages: [422, 'PDFs must have at most ' + maxPages + ' pages.'],
+  page_out_of_range: [422, 'The requested page is outside this PDF.'],
   extraction_failed: [422, 'Could not extract text from this PDF.'],
   extraction_timeout: [504, 'Extraction exceeded its time limit.'],
 };
