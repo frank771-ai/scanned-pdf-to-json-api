@@ -4,11 +4,11 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { createCanvas } from '@napi-rs/canvas';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createWorker, OEM } from 'tesseract.js';
+import { maxPages } from './limits.js';
 
 const require = createRequire(import.meta.url);
 const pdfjsRoot = dirname(require.resolve('pdfjs-dist/package.json'));
 const maxPageSide = 2400;
-const maxPages = 20;
 function resourceDirectory(name) {
   return join(pdfjsRoot, name).split(sep).join('/') + '/';
 }

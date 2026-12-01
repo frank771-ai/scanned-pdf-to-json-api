@@ -16,6 +16,12 @@ docker compose up --build -d
 
 If you have Node.js 22.13+ or 24+, you can run `npm ci` and `npm start` instead.
 
+Open [the local workspace](http://127.0.0.1:8080/) to try the demo or queue your own PDFs. Choose the OCR language and confidence threshold, compare the original page with the extracted text, and use the page filters to review the results. The workspace can copy text or JSON and export a document as TXT or JSON. Manual review decisions appear as `reviewed_pages` in the browser's JSON export.
+
+The workspace runs in Spanish and keeps the current documents and review state in the active browser tab. It serves the preview renderer and OCR dependencies locally.
+
+To call the API directly, send the PDF as a binary request body.
+
 ~~~sh
 curl --fail-with-body -H "Content-Type: application/pdf" \
   --data-binary @examples/mixed.pdf http://127.0.0.1:8080/v1/extract
@@ -52,6 +58,8 @@ This version handles printed text. Tables are returned as text and may lose thei
 ## Configuration
 
 The service listens on `127.0.0.1:8080` by default and Docker Compose publishes the port on loopback. Set `OCR_API_KEY` to require a bearer token on `/v1/extract`. `HOST` and `PORT` are available for native deployments. Keep the endpoint on a trusted network or put it behind TLS and authentication for remote access.
+
+When `OCR_API_KEY` is set, the workspace prompts for the token in its OCR settings. It keeps the token in the current tab for API calls.
 
 ## Develop
 
