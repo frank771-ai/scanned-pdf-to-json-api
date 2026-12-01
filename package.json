@@ -1,0 +1,26 @@
+{
+  "name": "scanned-pdf-to-json-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted scanned PDF to JSON API with per-page OCR confidence for n8n and scripts",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/spa": "1.0.0",
+    "fastify": "5.12.8",
+    "pdfjs-dist": "6.5.438",
+    "tesseract.js": "7.0.0"
+  },
+  "devDependencies": {
+    "pdf-lib": "1.17.1"
+  }
+}

@@ -1,0 +1,87 @@
+name: Check OCR API
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Run the container without internet
+        run: |
+          docker build -t scanned-pdf-to-json-api .
+          docker run --detach --network none --name pdf-ocr-test \
+            --volume "$PWD/examples:/examples:ro" scanned-pdf-to-json-api
+          docker exec pdf-ocr-test node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFile } from "node:fs/promises";
+            const origin = "http://127.0.0.1:8080";
+            let health;
+            for (let attempt = 0; attempt < 25; attempt++) {
+              health = await fetch(origin + "/health").catch(() => undefined);
+              if (health?.ok) break;
+              await new Promise((resolve) => setTimeout(resolve, 400));
+            }
+            assert.ok(health?.ok, "API did not start");
+            const response = await fetch(origin + "/v1/extract", {
+              method: "POST",
+              headers: { "Content-Type": "application/pdf" },
+              body: await readFile("/examples/mixed.pdf"),
+            });
+            assert.equal(response.status, 200);
+            const result = await response.json();
+            assert.equal(result.pages[0].method, "text");
+            assert.match(result.pages[1].text, /42\.00 USD/);
+            assert.deepEqual(result.review_pages, [3]);
+            console.log("Offline mixed PDF OCR passed inside Docker.");
+          '
+      - name: Import and execute the n8n workflow
+        run: |
+          docker exec --detach pdf-ocr-test node -e '
+            const pdf = require("node:fs").readFileSync("/examples/mixed.pdf");
+            require("node:http").createServer((_request, response) => {
+              response.setHeader("Content-Type", "application/pdf");
+              response.end(pdf);
+            }).listen(8081, "127.0.0.1");
+          '
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const workflow = JSON.parse(readFileSync("examples/n8n-pdf-ocr.json", "utf8"));
+            workflow.id = "pdfOcrReviewTest";
+            workflow.nodes.find((node) => node.name === "Download Sample PDF").parameters.url =
+              "http://127.0.0.1:8081/mixed.pdf";
+            writeFileSync(process.env.RUNNER_TEMP + "/workflow.json", JSON.stringify(workflow));
+          '
+          docker volume create n8n-ocr-test
+          docker run --rm --network container:pdf-ocr-test \
+            --volume n8n-ocr-test:/home/node/.n8n \
+            --volume "$RUNNER_TEMP/workflow.json:/workflow.json:ro" \
+            --env N8N_DIAGNOSTICS_ENABLED=false --env N8N_LOG_LEVEL=error \
+            docker.n8n.io/n8nio/n8n:2.49.9 import:workflow --input=/workflow.json
+          docker run --rm --network container:pdf-ocr-test \
+            --volume n8n-ocr-test:/home/node/.n8n \
+            --env N8N_DIAGNOSTICS_ENABLED=false --env N8N_LOG_LEVEL=error \
+            docker.n8n.io/n8nio/n8n:2.49.9 execute --id=pdfOcrReviewTest --rawOutput \
+            > "$RUNNER_TEMP/n8n-output.txt"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const raw = readFileSync(process.env.RUNNER_TEMP + "/n8n-output.txt", "utf8");
+            const jsonStart = raw.search(/^\{\s*$/m);
+            assert.ok(jsonStart >= 0, "n8n did not return an execution result");
+            const run = JSON.parse(raw.slice(jsonStart));
+            const route = run.data.resultData.runData["Needs Human Review?"][0].data.main;
+            assert.deepEqual(route[0].map((item) => item.json.page), [3]);
+            assert.deepEqual(route[1].map((item) => item.json.page), [1, 2]);
+            console.log("n8n routed only the blank page to human review.");
+          '

@@ -1,0 +1,35 @@
+{
+  "page_count": 3,
+  "needs_review": true,
+  "review_pages": [
+    3
+  ],
+  "pages": [
+    {
+      "page": 1,
+      "method": "text",
+      "text": "Invoice 1042 - digital page",
+      "confidence": null,
+      "needs_review": false,
+      "review_reasons": []
+    },
+    {
+      "page": 2,
+      "method": "ocr",
+      "text": "Factura 1042\nDescripción: cuaderno\nTotal: 42.00 USD",
+      "confidence": 95,
+      "needs_review": false,
+      "review_reasons": []
+    },
+    {
+      "page": 3,
+      "method": "ocr",
+      "text": "",
+      "confidence": null,
+      "needs_review": true,
+      "review_reasons": [
+        "no_text"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "name": "Scanned PDF to JSON with local OCR",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "3d5a83c4-85b9-48f4-8bb6-f97890b1bf7e",
+      "name": "Run Demo",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://raw.githubusercontent.com/frank771-ai/scanned-pdf-to-json-api/main/examples/mixed.pdf",
+        "options": {
+          "response": {
+            "response": { "responseFormat": "file", "outputPropertyName": "data" }
+          }
+        }
+      },
+      "id": "e609fa9b-5a7e-4f05-96ac-dc1092d0c3fd",
+      "name": "Download Sample PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8080/v1/extract",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": { "timeout": 100000 }
+      },
+      "id": "58c10dab-dfb3-4b00-9b3a-ac01c12ae90b",
+      "name": "Extract PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 0]
+    },
+    {
+      "parameters": { "fieldToSplitOut": "pages", "include": "noOtherFields", "options": {} },
+      "id": "16df1ad1-73b9-4b1f-9476-1c173a278294",
+      "name": "Split into Pages",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [720, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cc5415b9-dc4f-47a6-96ca-72b6d8daa20e",
+              "leftValue": "={{ $json.needs_review }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b6c74a9d-6281-4842-90dd-1b4ae6a6ad78",
+      "name": "Needs Human Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [960, 0]
+    }
+  ],
+  "connections": {
+    "Run Demo": { "main": [[{ "node": "Download Sample PDF", "type": "main", "index": 0 }]] },
+    "Download Sample PDF": { "main": [[{ "node": "Extract PDF", "type": "main", "index": 0 }]] },
+    "Extract PDF": { "main": [[{ "node": "Split into Pages", "type": "main", "index": 0 }]] },
+    "Split into Pages": { "main": [[{ "node": "Needs Human Review?", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false
+}
