@@ -16,7 +16,7 @@ docker compose up --build -d
 
 If you have Node.js 22.13+ or 24+, you can run `npm ci` and `npm start` instead.
 
-Open [the local workspace](http://127.0.0.1:8080/) to try the demo or queue your own PDFs. Choose the OCR language and confidence threshold, compare the original page with the extracted text, and use the page filters to review the results. The workspace can copy text or JSON and export a document as TXT or JSON. Manual review decisions appear as `reviewed_pages` in the browser's JSON export.
+Open [the local workspace](http://127.0.0.1:8080/) to try the demo or drop PDFs anywhere in the window. Compare the original page with its extracted text, jump to the next page needing review, or run OCR again on a single page. Use the OCR settings to change the language and confidence threshold. The workspace can export one document as TXT or JSON and the processed queue as a single JSON file. Manual review decisions appear as `reviewed_pages` in the browser's JSON export.
 
 The workspace runs in Spanish and keeps the current documents and review state in the active browser tab. It serves the preview renderer and OCR dependencies locally.
 
@@ -50,8 +50,9 @@ If you configured a token, attach an n8n Header Auth credential for `Authorizati
 | `ocr` | `auto` | `auto` uses existing text first. `force` runs OCR on all pages. `off` reads the text layer only. |
 | `lang` | `eng+spa` | `eng`, `spa`, or `eng%2Bspa` in a URL. |
 | `min_confidence` | `75` | Integer from 0 to 100. Pages with a lower OCR score are flagged for review. |
+| `page` | All pages | A 1-based page number to extract individually. |
 
-The response contains `page_count`, `needs_review`, `review_pages` and `pages`. Page numbers start at 1. The OCR score helps prioritize human review. It represents the engine's confidence, and accuracy can vary with image quality. The score is `null` for digital text and when no text was found. A page with a text layer that covers only part of the page can be retried with `ocr=force`.
+The response contains `page_count`, `needs_review`, `review_pages` and `pages`. When you specify `page`, `page_count` still describes the whole PDF and `pages` and review fields describe the requested page. The OCR score helps prioritize human review. It represents the engine's confidence, and accuracy can vary with image quality. The score is `null` for digital text and when no text was found. A page with a text layer that covers only part of the page can be retried with `ocr=force`.
 
 This version handles printed text. Tables are returned as text and may lose their layout. Input is capped at 10 MiB and 20 pages per PDF. The instance processes one document at a time and returns `429` with `Retry-After` while busy. Extraction times out after 90 seconds. Password-protected and invalid PDFs return `422`.
 

@@ -80,6 +80,23 @@ test('rejects unsupported options, non-PDF data, and corrupt PDFs', async (conte
   }
 });
 
+test('can extract one PDF page and keeps its original number and document size', async (context) => {
+  const app = setup(context);
+  const response = await extract(app, { query: '?page=2&ocr=force&lang=spa' });
+  assert.equal(response.statusCode, 200, response.body);
+  const { page_count, pages, review_pages } = response.json();
+  assert.equal(page_count, 3);
+  assert.deepEqual(pages.map((page) => page.page), [2]);
+  assert.equal(pages[0].method, 'ocr');
+  assert.match(pages[0].text, /Descripción: cuaderno/);
+  assert.deepEqual(review_pages, []);
+
+  const missing = await extract(app, { query: '?page=4' });
+  assert.equal(missing.statusCode, 422);
+  assert.equal(missing.json().error, 'page_out_of_range');
+  assert.equal((await extract(app, { query: '?page=0' })).statusCode, 400);
+});
+
 test('enforces both the upload and page limits', async (context) => {
   const app = setup(context);
   const oversized = await extract(app, { body: Buffer.alloc(10 * 1024 * 1024 + 1) });

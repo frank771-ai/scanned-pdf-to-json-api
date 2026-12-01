@@ -63,9 +63,12 @@ async function extractPdf(data, options) {
       return { error: 'invalid_pdf' };
     }
     if (pdf.numPages > maxPages) return { error: 'too_many_pages' };
+    if (options.page > pdf.numPages) return { error: 'page_out_of_range' };
 
     const pages = [];
-    for (let number = 1; number <= pdf.numPages; number++) {
+    const firstPage = options.page ?? 1;
+    const lastPage = options.page ?? pdf.numPages;
+    for (let number = firstPage; number <= lastPage; number++) {
       const page = await pdf.getPage(number);
       try {
         let text = options.ocr === 'force' ? '' : await readTextLayer(page);
