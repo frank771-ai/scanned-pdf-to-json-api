@@ -8,6 +8,7 @@ let config;
 let sequence = 0;
 let selected;
 let running = false;
+let extractionController;
 let loadingDemo = false;
 let view = 'text';
 let dragDepth = 0;
@@ -18,6 +19,8 @@ const dropOverlay = element('drop-overlay');
 const status = element('queue-status');
 const settings = element('settings');
 const exportMenu = element('export-menu');
+const jobProgress = element('job-progress');
+const progressBar = element('progress-bar');
 const search = element('search');
 const filter = element('filter');
 const pageList = element('page-list');
@@ -46,6 +49,7 @@ const errors = {
   too_many_pages: 'Este PDF supera el límite de páginas.',
   page_out_of_range: 'Esta página no está en el documento.',
   extraction_timeout: 'La extracción tardó demasiado. Puedes reintentar.',
+  extraction_failed: 'No se pudo leer esta página. Puedes volver a intentarlo.',
   unauthorized: 'Verifica el token en Ajustes de OCR.',
   busy: 'La API está procesando otro documento. Puedes reintentar.',
   FST_ERR_CTP_BODY_TOO_LARGE: 'El PDF supera el tamaño permitido.',
@@ -150,6 +154,10 @@ function renderNavigation() {
   element('page-position').textContent = total ? 'Página ' + page + ' de ' + total : 'Página —';
   element('prev-page').disabled = !total || page <= 1;
   element('next-page').disabled = !total || page >= total;
+  element('jump-page').hidden = total < 2;
+  const input = element('page-input');
+  input.max = total || 1;
+  input.value = page;
   const canZoom = Boolean(selected?.previewPages);
   element('zoom-reset').disabled = !canZoom;
   element('zoom-reset').textContent = Math.round(preview.zoom * 100) + ' %';
@@ -163,13 +171,18 @@ function normalize(text) {
   return text.toLocaleLowerCase('es').normalize('NFD').replace(/\p{Mark}/gu, '');
 }
 
+function pageText(page) {
+  const images = (page.image_text ?? []).map((image) => image.text).filter(Boolean);
+  return [page.text, ...images.map((text) => ['Texto en imagen', text].join('\n'))].filter(Boolean).join('\n\n');
+}
+
 function includedPages(job) {
   const term = normalize(search.value.trim());
   return job.result.pages.filter((page) => {
     const reviewed = job.reviewed.has(page.page);
     if (filter.value === 'review' && (!page.needs_review || reviewed)) return false;
     if (filter.value === 'reviewed' && !reviewed) return false;
-    return !term || normalize(page.text).includes(term);
+    return !term || normalize(pageText(page)).includes(term);
   });
 }
 
@@ -192,6 +205,52 @@ function renderPageList(job, available) {
     return button;
   }));
   if (focused) pageList.querySelector('[data-page-number="' + focused + '"]')?.focus();
+}
+
+function renderSupplement(job, page) {
+  const panel = element('page-supplement');
+  const content = element('supplement-content');
+  const images = page?.image_text ?? [];
+  const tables = page?.tables ?? [];
+  panel.hidden = !images.length && !tables.length;
+  const key = page ? job.id + '-' + page.page : '';
+  if (panel.dataset.page !== key) panel.open = false;
+  panel.dataset.page = key;
+  content.replaceChildren();
+  element('supplement-title').textContent = [
+    images.length && (images.length === 1 ? '1 imagen con OCR' : images.length + ' imágenes con OCR'),
+    tables.length && (tables.length === 1 ? '1 tabla estructurada' : tables.length + ' tablas estructuradas'),
+  ].filter(Boolean).join(' · ');
+  for (const [index, region] of images.entries()) {
+    const heading = document.createElement('h4');
+    heading.textContent = 'Imagen ' + (index + 1) + (region.confidence == null ? '' : ' · ' + region.confidence + ' %');
+    const text = document.createElement('pre');
+    text.textContent = region.text || 'No se detectó texto en la imagen.';
+    content.append(heading, text);
+  }
+  for (const [index, data] of tables.entries()) {
+    const table = document.createElement('table');
+    table.setAttribute('aria-label', 'Tabla extraída ' + (index + 1));
+    const body = table.createTBody();
+    for (const cells of data.rows) {
+      const row = body.insertRow();
+      for (const value of cells) row.insertCell().textContent = value;
+    }
+    content.append(table);
+  }
+}
+
+function reviewMessage(page, reviewed) {
+  if (reviewed) return 'Página revisada manualmente.';
+  const reason = {
+    extraction_failed: errors.extraction_failed,
+    supplemental_extraction_failed: 'No se pudieron extraer todos los datos adicionales.',
+    no_text: 'No se detectó texto.',
+    invalid_text_characters: 'Se detectaron caracteres ilegibles en la capa digital.',
+    image_text_unverified: 'Comprueba los rótulos, las cifras y las cotas de las imágenes en el original.',
+    low_ocr_confidence: 'La confianza del OCR está por debajo del umbral.',
+  };
+  return page.review_reasons.map((code) => reason[code]).filter(Boolean).join(' ');
 }
 
 function renderResults() {
@@ -221,6 +280,7 @@ function renderResults() {
   if (!result) {
     pageList.replaceChildren();
     element('extracted').textContent = '';
+    renderSupplement(job);
     return;
   }
   if (view === 'json') {
@@ -239,6 +299,7 @@ function renderResults() {
   element('page-result').hidden = !available.length;
   element('no-matches').hidden = Boolean(available.length);
   const page = result.pages[job.page - 1];
+  renderSupplement(job, available.length ? page : undefined);
   if (!available.length || !page) return;
   const reviewed = job.reviewed.has(page.page);
   const needsReview = page.needs_review && !reviewed;
@@ -253,11 +314,11 @@ function renderResults() {
   element('extracted').textContent = page.text || 'Sin texto detectado.';
   const note = element('review-note');
   note.hidden = !page.needs_review;
-  note.textContent = reviewed ? 'Página revisada manualmente.' : page.review_reasons.includes('no_text')
-    ? 'Por revisar · No se detectó texto.' : 'Por revisar · La confianza está por debajo del límite.';
-  copy.disabled = !page.text;
+  note.textContent = reviewMessage(page, reviewed);
+  copy.disabled = !pageText(page);
   reocr.hidden = false;
   reocr.disabled = running;
+  reocr.textContent = page.image_text?.length ? 'Releer imágenes' : 'Releer con OCR';
   review.hidden = !page.needs_review;
   review.disabled = processing;
   review.textContent = reviewed ? 'Deshacer revisión' : 'Marcar revisada';
@@ -332,7 +393,7 @@ function addFiles(incoming) {
 }
 
 function goTo(number) {
-  if (!selected || number < 1 || number > pageCount()) return;
+  if (!selected || !Number.isInteger(number) || number < 1 || number > pageCount()) return;
   selected.page = number;
   element('copy-status').textContent = '';
   preview.showPage(number);
@@ -354,6 +415,47 @@ function replacePage(job, page) {
   job.reviewed.delete(page.page);
 }
 
+function updateProgress(progress) {
+  const label = element('progress-label');
+  if (!progress) {
+    label.textContent = 'Abriendo PDF…';
+    progressBar.removeAttribute('value');
+    return;
+  }
+  progressBar.max = progress.total;
+  progressBar.value = progress.completed;
+  label.textContent = progress.completed + ' de ' + progress.total +
+    (progress.total === 1 ? ' página lista' : ' páginas listas');
+}
+
+async function readExtraction(response) {
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(errors[error.error] || errors[error.code] || 'No se pudo extraer el texto.');
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error('La conexión terminó antes de que llegara el resultado.');
+      buffer += chunk.value;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.type === 'progress') updateProgress(event);
+        if (event.type === 'result') return event.result;
+        if (event.type === 'error') {
+          throw new Error(errors[event.error] || 'No se pudo extraer el texto.');
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function processDocuments(documents, page) {
   if (running || !documents.length) return;
   const tokenInput = element('token');
@@ -365,13 +467,20 @@ async function processDocuments(documents, page) {
     return;
   }
   running = true;
+  const controller = new AbortController();
+  extractionController = controller;
+  jobProgress.hidden = false;
+  element('stop').disabled = false;
+  const previousPage = page && documents[0].result.pages[page - 1];
+  const hybridRetry = previousPage?.image_text?.length ||
+    previousPage?.review_reasons.includes('supplemental_extraction_failed');
   const options = new URLSearchParams({
-    ocr: page ? 'force' : element('mode').value,
+    ocr: page ? (hybridRetry ? 'hybrid' : 'force') : element('mode').value,
     lang: element('language').value,
     min_confidence: element('threshold').value,
   });
   if (page) options.set('page', String(page));
-  const headers = { 'Content-Type': 'application/pdf' };
+  const headers = { 'Content-Type': 'application/pdf', Accept: 'application/x-ndjson' };
   if (config.tokenRequired && token) headers.Authorization = 'Bearer ' + token;
   let completed = 0;
   let failed = 0;
@@ -380,14 +489,22 @@ async function processDocuments(documents, page) {
       if (!jobs.includes(job)) continue;
       job.state = 'processing';
       job.error = '';
+      updateProgress();
       render();
       const position = documents.length > 1 ? (index + 1) + ' de ' + documents.length + ' · ' : '';
       announce(page ? 'Releyendo la página ' + page + '…' : position + 'Extrayendo ' + job.file.name + '…');
       try {
-        const response = await fetch('/v1/extract?' + options, { method: 'POST', headers, body: job.file });
-        const data = await response.json();
-        if (!response.ok) throw new Error(errors[data.error] || errors[data.code] || 'No se pudo extraer el texto.');
+        const response = await fetch('/v1/extract?' + options, {
+          method: 'POST', headers, body: job.file, signal: controller.signal,
+        });
+        const data = await readExtraction(response);
         if (page) {
+          if (!data.pages[0] || data.pages[0].review_reasons.includes('extraction_failed')) {
+            throw new Error(errors.extraction_failed);
+          }
+          if (hybridRetry && data.pages[0].review_reasons.includes('supplemental_extraction_failed')) {
+            throw new Error('No se pudieron releer todas las imágenes.');
+          }
           replacePage(job, data.pages[0]);
         } else {
           job.result = data;
@@ -398,6 +515,10 @@ async function processDocuments(documents, page) {
         completed++;
         if (selected === job) preview.showPage(job.page);
       } catch (error) {
+        if (controller.signal.aborted) {
+          job.state = job.result ? 'done' : 'queued';
+          break;
+        }
         job.state = 'failed';
         job.error = error.message;
         failed++;
@@ -406,8 +527,12 @@ async function processDocuments(documents, page) {
     }
   } finally {
     running = false;
+    extractionController = undefined;
+    jobProgress.hidden = true;
     render();
-    if (page) {
+    if (controller.signal.aborted) {
+      announce('Extracción detenida.');
+    } else if (page) {
       announce(failed ? 'No se pudo releer la página ' + page + '.' : 'Página ' + page + ' actualizada.', Boolean(failed));
     } else announce(completed + (completed === 1 ? ' documento procesado.' : ' documentos procesados.') +
       (failed ? ' ' + failed + (failed === 1 ? ' con error.' : ' con errores.') : ''), Boolean(failed));
@@ -435,7 +560,7 @@ function downloadDocument(extension) {
     downloadFile(name, 'application/json', JSON.stringify(documentResult(job), null, 2));
     return;
   }
-  const text = job.result.pages.map((page) => 'Página ' + page.page + '\n\n' + page.text).join('\n\n\f\n\n');
+  const text = job.result.pages.map((page) => 'Página ' + page.page + '\n\n' + pageText(page)).join('\n\n\f\n\n');
   downloadFile(name, 'text/plain;charset=utf-8', text);
 }
 
@@ -498,12 +623,20 @@ element('demo').addEventListener('click', async () => {
 });
 
 element('process').addEventListener('click', () => processDocuments(jobs.filter((job) => job.state === 'queued')));
+element('stop').addEventListener('click', () => {
+  element('stop').disabled = true;
+  extractionController?.abort();
+});
 element('retry').addEventListener('click', () => selected && processDocuments([selected]));
 element('reocr').addEventListener('click', () => selected?.result && processDocuments([selected], selected.page));
 element('threshold').addEventListener('input', updateSettingsSummary);
 element('language').addEventListener('change', updateSettingsSummary);
 element('prev-page').addEventListener('click', () => goTo(selected.page - 1));
 element('next-page').addEventListener('click', () => goTo(selected.page + 1));
+element('jump-page').addEventListener('submit', (event) => {
+  event.preventDefault();
+  goTo(element('page-input').valueAsNumber);
+});
 element('paper-viewport').addEventListener('keydown', (event) => {
   if (!selected || !pageCount() || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || preview.zoom > 1) return;
@@ -527,7 +660,7 @@ element('copy').addEventListener('click', async () => {
   const job = selected;
   const format = view;
   const page = job.page;
-  const content = format === 'json' ? JSON.stringify(documentResult(job), null, 2) : job.result.pages[page - 1].text;
+  const content = format === 'json' ? JSON.stringify(documentResult(job), null, 2) : pageText(job.result.pages[page - 1]);
   try {
     await navigator.clipboard.writeText(content);
     if (job === selected && format === view && page === job.page) {
